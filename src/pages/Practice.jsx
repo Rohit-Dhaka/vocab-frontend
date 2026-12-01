@@ -1,3 +1,4 @@
+
 import { useCallback, useEffect, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import {
@@ -9,20 +10,29 @@ import {
   ChevronRight,
   Volume2,
   Shuffle,
+  MoreVertical,
+  Settings2,
+  RotateCcw,
+  Trophy,
+  Image as ImageIcon,
+  Languages,
+  Brain,
+  BarChart3,
+  ListChecks,
 } from "lucide-react";
 import { getWords, updateWord } from "../api";
 
-// Only unfinished words are practiced.
-const SOURCES = ["in_progress", "not_started"];
+// --------------------------------------------------
+// Constants
+// --------------------------------------------------
 
 const MAX_WORDS = 1000;
 const MAX_HISTORY = 100;
 
-const STATUSES = [
-  { value: "not_started", label: "Not started" },
-  { value: "in_progress", label: "In progress" },
-  { value: "done", label: "Done" },
-];
+const LANG_KEY = "practice-language";
+const HIDE_MEANING_KEY = "practice-hide-meaning";
+const SETTINGS_KEY = "practice-settings";
+const MODE_KEY = "practice-mode";
 
 const LANGUAGES = [
   { value: "", label: "All" },
@@ -30,12 +40,26 @@ const LANGUAGES = [
   { value: "german", label: "German" },
 ];
 
-const LANG_KEY = "practice-language";
-const HIDE_MEANING_KEY = "practice-hide-meaning";
-
 const LANG_CODE = {
   english: "en-US",
   german: "de-DE",
+};
+
+const STATUSES = [
+  { value: "not_started", label: "Not started" },
+  { value: "in_progress", label: "In progress" },
+  { value: "done", label: "Done" },
+];
+
+// Practice feature settings
+const DEFAULT_SETTINGS = {
+  showImage: true,
+  showPronunciation: true,
+  showMeaning: true,
+  showProgress: true,
+  showStatus: true,
+  showAnswerTest: true,
+  priorityMode: true,
 };
 
 const normalize = (text) =>
@@ -48,10 +72,26 @@ const toHttps = (url) => (url || "").replace(/^http:\/\//i, "https://");
 
 const getProgress = (word) => {
   const progress = Number(word.progress);
-  return Number.isFinite(progress) ? Math.min(100, Math.max(0, progress)) : 0;
+  return Number.isFinite(progress)
+    ? Math.min(100, Math.max(0, progress))
+    : 0;
 };
 
 const getStatus = (word) => word.status || "not_started";
+
+const getPracticeWeight = (word) =>
+  1 + Math.floor(getProgress(word) / 20);
+
+const shuffle = (list) => {
+  const array = [...list];
+
+  for (let i = array.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [array[i], array[j]] = [array[j], array[i]];
+  }
+
+  return array;
+};
 
 const speak = (text, lang) => {
   if (!text || !("speechSynthesis" in window)) return;
@@ -65,47 +105,48 @@ const speak = (text, lang) => {
   window.speechSynthesis.speak(utterance);
 };
 
-const shuffle = (list) => {
-  const array = [...list];
+// --------------------------------------------------
+// Weighted priority bag
+// Higher progress words are grouped first.
+// Within the same progress level, order is shuffled.
+// Each word receives repeat tickets based on progress.
+// --------------------------------------------------
 
-  for (let i = array.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [array[i], array[j]] = [array[j], array[i]];
-  }
-
-  return array;
-};
-
-// Higher-progress words receive more practice tickets.
-//
-// Progress 0-19:   1 ticket
-// Progress 20-39:  2 tickets
-// Progress 40-59:  3 tickets
-// Progress 60-79:  4 tickets
-// Progress 80-99:  5 tickets
-// Progress 100:    6 tickets
-//
-// Completed words are removed from the practice pool separately.
-const getPracticeWeight = (word) => 1 + Math.floor(getProgress(word) / 20);
-
-// Each practice round contains weighted tickets.
-// A word with higher progress can appear more often.
-const createWeightedBag = (pool) => {
-  const tickets = [];
+const createWeightedBag = (pool, priorityMode = true) => {
+  const groups = new Map();
 
   for (const [id, word] of pool.entries()) {
-    const weight = getPracticeWeight(word);
+    const progress = getProgress(word);
 
-    for (let i = 0; i < weight; i++) {
-      tickets.push(id);
+    if (!groups.has(progress)) {
+      groups.set(progress, []);
+    }
+
+    groups.get(progress).push({ id, word });
+  }
+
+  const levels = [...groups.keys()].sort((a, b) =>
+    priorityMode ? b - a : a - b,
+  );
+
+  const tickets = [];
+
+  for (const progress of levels) {
+    const words = shuffle(groups.get(progress));
+
+    for (const { id, word } of words) {
+      const weight = getPracticeWeight(word);
+
+      for (let i = 0; i < weight; i++) {
+        tickets.push(id);
+      }
     }
   }
 
-  return shuffle(tickets);
+  return tickets;
 };
 
-// Any complete meaning or individual comma/semicolon/slash-separated
-// meaning is accepted.
+// Accept full meaning or individual comma/semicolon/slash meanings.
 const isCorrect = (answer, word) => {
   const typed = normalize(answer);
 
@@ -120,7 +161,9 @@ const isCorrect = (answer, word) => {
   });
 };
 
-// ---------- Skeleton loading ----------
+// --------------------------------------------------
+// Skeleton
+// --------------------------------------------------
 
 const Bone = ({ className = "" }) => (
   <div className={`animate-pulse rounded-xl bg-slate-200 ${className}`} />
@@ -152,7 +195,9 @@ function WordCardSkeleton() {
   );
 }
 
-// ---------- Word image ----------
+// --------------------------------------------------
+// Word image
+// --------------------------------------------------
 
 function WordImage({ image, alt }) {
   const [failed, setFailed] = useState(false);
@@ -184,7 +229,9 @@ function WordImage({ image, alt }) {
   );
 }
 
-// ---------- Toggle ----------
+// --------------------------------------------------
+// Toggle
+// --------------------------------------------------
 
 function Toggle({ checked, onChange, label }) {
   return (
@@ -209,18 +256,48 @@ function Toggle({ checked, onChange, label }) {
   );
 }
 
-// ---------- Word card ----------
+// --------------------------------------------------
+// Settings item
+// --------------------------------------------------
 
-function WordCard({ word, hideMeaningMode, onDone, onUpdate }) {
+function SettingItem({ icon: Icon, label, description, checked, onChange }) {
+  return (
+    <div className="flex items-center justify-between gap-3 py-3">
+      <div className="flex min-w-0 items-center gap-3">
+        <div className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600">
+          <Icon size={17} />
+        </div>
+
+        <div className="min-w-0">
+          <p className="text-sm font-medium text-slate-800">{label}</p>
+          {description && (
+            <p className="text-xs text-slate-400">{description}</p>
+          )}
+        </div>
+      </div>
+
+      <Toggle checked={checked} onChange={onChange} label={label} />
+    </div>
+  );
+}
+
+// --------------------------------------------------
+// Word card
+// --------------------------------------------------
+
+function WordCard({
+  word,
+  hideMeaningMode,
+  settings,
+  onDone,
+  onUpdate,
+})  {
   const [status, setStatus] = useState(getStatus(word));
   const [progress, setProgress] = useState(getProgress(word));
   const [level, setLevel] = useState(word.level || "A1");
-
   const [saveState, setSaveState] = useState("");
 
-  // Hide the meaning initially when hide mode is enabled.
   const [revealed, setRevealed] = useState(!hideMeaningMode);
-
   const [answer, setAnswer] = useState("");
   const [result, setResult] = useState(null);
 
@@ -230,11 +307,7 @@ function WordCard({ word, hideMeaningMode, onDone, onUpdate }) {
     level: word.level || "A1",
   });
 
-  const latest = useRef({
-    status,
-    progress,
-    level,
-  });
+  const latest = useRef({ status, progress, level });
 
   latest.current = { status, progress, level };
 
@@ -254,13 +327,16 @@ function WordCard({ word, hideMeaningMode, onDone, onUpdate }) {
     const next = Number(value);
 
     setProgress(next);
-
     setStatus(
-      next === 0 ? "not_started" : next === 100 ? "done" : "in_progress",
+      next === 0
+        ? "not_started"
+        : next === 100
+          ? "done"
+          : "in_progress",
     );
   };
 
-  // Auto-save changes after 500 ms.
+  // Auto save
   useEffect(() => {
     const previous = saved.current;
 
@@ -281,7 +357,6 @@ function WordCard({ word, hideMeaningMode, onDone, onUpdate }) {
         await updateWord(word._id, snapshot);
 
         saved.current = snapshot;
-
         setSaveState("saved");
 
         onUpdate(word._id, snapshot);
@@ -297,7 +372,7 @@ function WordCard({ word, hideMeaningMode, onDone, onUpdate }) {
     return () => clearTimeout(timer);
   }, [status, progress, level, word._id, onDone, onUpdate]);
 
-  // Flush pending changes when leaving the word.
+  // Flush pending save when leaving card
   useEffect(() => {
     return () => {
       const previous = saved.current;
@@ -312,8 +387,6 @@ function WordCard({ word, hideMeaningMode, onDone, onUpdate }) {
       }
 
       const snapshot = { ...current };
-
-      // Prevent the next effect from treating the same values as pending.
       saved.current = snapshot;
 
       updateWord(word._id, snapshot)
@@ -324,15 +397,12 @@ function WordCard({ word, hideMeaningMode, onDone, onUpdate }) {
             onDone(word._id);
           }
         })
-        .catch(() => {
-          // The next explicit save can retry.
-        });
+        .catch(() => {});
     };
   }, [word._id, onDone, onUpdate]);
 
   const checkAnswer = (e) => {
     e.preventDefault();
-
     setResult(isCorrect(answer, word) ? "correct" : "wrong");
   };
 
@@ -349,7 +419,7 @@ function WordCard({ word, hideMeaningMode, onDone, onUpdate }) {
             : "border-indigo-600 bg-gradient-to-br from-indigo-600 to-violet-600"
         }`}
       >
-        <WordImage image={word.image} alt={word.word} />
+        {settings.showImage && <WordImage image={word.image} alt={word.word} />}
 
         <span className="absolute left-2 top-2 rounded-full border border-white/30 bg-white/15 px-2 py-1 text-[11px] font-semibold uppercase tracking-wide">
           {level}
@@ -370,197 +440,218 @@ function WordCard({ word, hideMeaningMode, onDone, onUpdate }) {
           </button>
         </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-2">
-          {[
-            {
-              label: "English pronunciation",
-              text: word.pronunciationEnglish,
-            },
-            {
-              label: "Hindi pronunciation",
-              text: word.pronunciationHindi,
-            },
-          ].map((item) => (
-            <div
-              key={item.label}
-              className="flex min-w-0 items-center justify-between gap-2 rounded-2xl border border-white/20 bg-white/10 px-3 py-2.5"
-            >
-              <p className="min-w-0 break-words text-left text-sm font-medium">
-                {item.text || <span className="text-white/60">Not added</span>}
-              </p>
-
-              <button
-                type="button"
-                disabled={!item.text}
-                onClick={() => speak(word.word, lang)}
-                aria-label={`Listen to ${item.label}`}
-                className="shrink-0 rounded-full border border-white/30 bg-white/15 p-2 disabled:opacity-30"
+        {settings.showPronunciation && (
+          <div className="mt-4 grid grid-cols-2 gap-2">
+            {[
+              {
+                label: "English pronunciation",
+                text: word.pronunciationEnglish,
+              },
+              {
+                label: "Hindi pronunciation",
+                text: word.pronunciationHindi,
+              },
+            ].map((item) => (
+              <div
+                key={item.label}
+                className="flex min-w-0 items-center justify-between gap-2 rounded-2xl border border-white/20 bg-white/10 px-3 py-2.5"
               >
-                <Volume2 size={16} />
-              </button>
-            </div>
-          ))}
-        </div>
+                <p className="min-w-0 break-words text-left text-sm font-medium">
+                  {item.text || (
+                    <span className="text-white/60">Not added</span>
+                  )}
+                </p>
+
+                <button
+                  type="button"
+                  disabled={!item.text}
+                  onClick={() => speak(item.text, lang)}
+                  aria-label={`Listen to ${item.label}`}
+                  className="shrink-0 rounded-full border border-white/30 bg-white/15 p-2 disabled:opacity-30"
+                >
+                  <Volume2 size={16} />
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Meaning */}
-      <div className="rounded-2xl border border-slate-200 bg-white p-4">
-        <div className="flex items-start justify-between gap-3">
-          <div className="min-w-0 flex-1">
-            <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-              Meaning
-            </p>
+      {settings.showMeaning && (
+        <div className="rounded-2xl border border-slate-200 bg-white p-4">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0 flex-1">
+              <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+                Meaning
+              </p>
 
-            {revealed ? (
-              <div className="space-y-1">
-                <p className="break-words text-lg font-semibold text-slate-800">
-                  {word.hindiMeaning || "Meaning not added"}
-                </p>
+              {revealed ? (
+                <div className="space-y-1">
+                  <p className="break-words text-lg font-semibold text-slate-800">
+                    {word.hindiMeaning || "Meaning not added"}
+                  </p>
 
-                <p className="break-words text-sm text-slate-500">
-                  {word.englishMeaning || "English meaning not added"}
-                </p>
-              </div>
-            ) : (
-              <div className="space-y-2" aria-label="Meaning hidden">
-                <div className="h-5 w-3/4 rounded-lg bg-slate-100" />
-                <div className="h-4 w-1/2 rounded-lg bg-slate-100" />
+                  <p className="break-words text-sm text-slate-500">
+                    {word.englishMeaning || "English meaning not added"}
+                  </p>
+                </div>
+              ) : (
+                <div className="space-y-2" aria-label="Meaning hidden">
+                  <div className="h-5 w-3/4 rounded-lg bg-slate-100" />
+                  <div className="h-4 w-1/2 rounded-lg bg-slate-100" />
 
-                <p className="pt-1 text-xs text-slate-400">
-                  Try to remember the meaning before revealing it.
-                </p>
-              </div>
-            )}
-          </div>
+                  <p className="pt-1 text-xs text-slate-400">
+                    Try to remember the meaning before revealing it.
+                  </p>
+                </div>
+              )}
+            </div>
 
-          <button
-            type="button"
-            onClick={() => setRevealed((value) => !value)}
-            aria-label={revealed ? "Hide meaning" : "Show meaning"}
-            className={`rounded-xl border p-2.5 ${
-              revealed
-                ? "border-indigo-600 bg-indigo-600 text-white"
-                : "border-slate-200 bg-slate-100 text-slate-600"
-            }`}
-          >
-            {revealed ? <EyeOff size={20} /> : <Eye size={20} />}
-          </button>
-        </div>
-      </div>
-
-      {/* Status and progress */}
-      <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4">
-        <div className="grid grid-cols-3 gap-2">
-          {STATUSES.map((item) => (
             <button
-              key={item.value}
               type="button"
-              onClick={() => changeStatus(item.value)}
-              className={`rounded-xl border px-1 py-2 text-xs font-semibold ${
-                status === item.value
-                  ? item.value === "done"
-                    ? "border-emerald-600 bg-emerald-600 text-white"
-                    : "border-indigo-600 bg-indigo-600 text-white"
-                  : "border-slate-200 bg-slate-50 text-slate-600"
+              onClick={() => setRevealed((value) => !value)}
+              aria-label={revealed ? "Hide meaning" : "Show meaning"}
+              className={`rounded-xl border p-2.5 ${
+                revealed
+                  ? "border-indigo-600 bg-indigo-600 text-white"
+                  : "border-slate-200 bg-slate-100 text-slate-600"
               }`}
             >
-              {item.label}
+              {revealed ? <EyeOff size={20} /> : <Eye size={20} />}
             </button>
-          ))}
-        </div>
-
-        <div>
-          <div className="mb-2 flex justify-between text-xs font-medium text-slate-500">
-            <label htmlFor={`progress-${word._id}`}>Learning progress</label>
-
-            <span className="font-semibold text-indigo-600">{progress}%</span>
-          </div>
-
-          <input
-            id={`progress-${word._id}`}
-            type="range"
-            min="0"
-            max="100"
-            value={progress}
-            onChange={(e) => changeProgress(e.target.value)}
-            className="w-full touch-none accent-indigo-600"
-          />
-
-          <div className="mt-1 flex justify-between text-[10px] text-slate-400">
-            <span>Not started</span>
-            <span>In progress</span>
-            <span>Completed</span>
           </div>
         </div>
+      )}
 
-        <p role="status" className="min-h-4 text-xs text-slate-400">
-          {saveState === "saving" && "Saving changes..."}
-          {saveState === "saved" && "Changes saved"}
-          {saveState && saveState !== "saving" && saveState !== "saved" && (
-            <span className="text-red-600">{saveState}</span>
+      {/* Status and progress */}
+      {(settings.showStatus || settings.showProgress) && (
+        <div className="space-y-4 rounded-2xl border border-slate-200 bg-white p-4">
+          {settings.showStatus && (
+            <div className="grid grid-cols-3 gap-2">
+              {STATUSES.map((item) => (
+                <button
+                  key={item.value}
+                  type="button"
+                  onClick={() => changeStatus(item.value)}
+                  className={`rounded-xl border px-1 py-2 text-xs font-semibold ${
+                    status === item.value
+                      ? item.value === "done"
+                        ? "border-emerald-600 bg-emerald-600 text-white"
+                        : "border-indigo-600 bg-indigo-600 text-white"
+                      : "border-slate-200 bg-slate-50 text-slate-600"
+                  }`}
+                >
+                  {item.label}
+                </button>
+              ))}
+            </div>
           )}
-        </p>
-      </div>
 
-      {/* Answer */}
-      <form
-        onSubmit={checkAnswer}
-        className="rounded-2xl border border-slate-200 bg-white p-4"
-      >
-        <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
-          Test your memory
-        </p>
+          {settings.showProgress && (
+            <div>
+              <div className="mb-2 flex justify-between text-xs font-medium text-slate-500">
+                <label htmlFor={`progress-${word._id}`}>
+                  Learning progress
+                </label>
 
-        <div className="flex gap-2">
-          <input
-            value={answer}
-            onChange={(e) => {
-              setAnswer(e.target.value);
-              setResult(null);
-            }}
-            placeholder="Type the meaning in Hindi or English"
-            className={`min-w-0 flex-1 rounded-xl border bg-slate-50 px-3 py-2.5 text-sm outline-none ${
-              result === "correct"
-                ? "border-emerald-500 bg-emerald-50"
-                : result === "wrong"
-                  ? "border-red-500 bg-red-50"
-                  : "border-slate-200 focus:border-indigo-500"
-            }`}
-          />
+                <span className="font-semibold text-indigo-600">
+                  {progress}%
+                </span>
+              </div>
 
-          <button
-            type="submit"
-            className="rounded-xl border border-indigo-600 bg-indigo-600 px-4 text-sm font-semibold text-white active:scale-95"
-          >
-            Check
-          </button>
+              <input
+                id={`progress-${word._id}`}
+                type="range"
+                min="0"
+                max="100"
+                value={progress}
+                onChange={(e) => changeProgress(e.target.value)}
+                className="w-full touch-none accent-indigo-600"
+              />
+
+              <div className="mt-1 flex justify-between text-[10px] text-slate-400">
+                <span>Not started</span>
+                <span>In progress</span>
+                <span>Completed</span>
+              </div>
+            </div>
+          )}
+
+          <p role="status" className="min-h-4 text-xs text-slate-400">
+            {saveState === "saving" && "Saving changes..."}
+            {saveState === "saved" && "Changes saved"}
+            {saveState &&
+              saveState !== "saving" &&
+              saveState !== "saved" && (
+                <span className="text-red-600">{saveState}</span>
+              )}
+          </p>
         </div>
+      )}
 
-        {result === "correct" && (
-          <p className="mt-2 flex items-center gap-1 text-sm font-medium text-emerald-600">
-            <Check size={16} />
-            Correct!
+      {/* Answer test */}
+      {settings.showAnswerTest && (
+        <form
+          onSubmit={checkAnswer}
+          className="rounded-2xl border border-slate-200 bg-white p-4"
+        >
+          <p className="mb-2 text-[11px] font-semibold uppercase tracking-wide text-slate-400">
+            Test your memory
           </p>
-        )}
 
-        {result === "wrong" && (
-          <p className="mt-2 flex items-center gap-1 text-sm font-medium text-red-600">
-            <X size={16} />
-            Wrong, try again.
-          </p>
-        )}
-      </form>
+          <div className="flex gap-2">
+            <input
+              value={answer}
+              onChange={(e) => {
+                setAnswer(e.target.value);
+                setResult(null);
+              }}
+              placeholder="Type the meaning in Hindi or English"
+              className={`min-w-0 flex-1 rounded-xl border bg-slate-50 px-3 py-2.5 text-sm outline-none ${
+                result === "correct"
+                  ? "border-emerald-500 bg-emerald-50"
+                  : result === "wrong"
+                    ? "border-red-500 bg-red-50"
+                    : "border-slate-200 focus:border-indigo-500"
+              }`}
+            />
+
+            <button
+              type="submit"
+              className="rounded-xl border border-indigo-600 bg-indigo-600 px-4 text-sm font-semibold text-white active:scale-95"
+            >
+              Check
+            </button>
+          </div>
+
+          {result === "correct" && (
+            <p className="mt-2 flex items-center gap-1 text-sm font-medium text-emerald-600">
+              <Check size={16} />
+              Correct!
+            </p>
+          )}
+
+          {result === "wrong" && (
+            <p className="mt-2 flex items-center gap-1 text-sm font-medium text-red-600">
+              <X size={16} />
+              Wrong, try again.
+            </p>
+          )}
+        </form>
+      )}
     </div>
   );
 }
 
-// ---------- Practice page ----------
+// --------------------------------------------------
+// Practice page
+// --------------------------------------------------
 
 export default function Practice() {
   const [language, setLanguage] = useState(() => {
     try {
       const saved = localStorage.getItem(LANG_KEY);
-
       return LANGUAGES.some((item) => item.value === saved) ? saved : "";
     } catch {
       return "";
@@ -574,6 +665,26 @@ export default function Practice() {
       return false;
     }
   });
+
+  const [settings, setSettings] = useState(() => {
+    try {
+      const saved = JSON.parse(localStorage.getItem(SETTINGS_KEY) || "{}");
+      return { ...DEFAULT_SETTINGS, ...saved };
+    } catch {
+      return DEFAULT_SETTINGS;
+    }
+  });
+
+  // unfinished or completed mode
+  const [practiceMode, setPracticeMode] = useState(() => {
+    try {
+      return localStorage.getItem(MODE_KEY) === "done" ? "done" : "unfinished";
+    } catch {
+      return "unfinished";
+    }
+  });
+
+  const [menuOpen, setMenuOpen] = useState(false);
 
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -591,52 +702,45 @@ export default function Practice() {
   const genRef = useRef(0);
   const touchRef = useRef(null);
 
-  // Select the next weighted word, avoiding the current word when possible.
+  // Draw next word according to progress priority.
   const drawNext = useCallback((excludeId) => {
     const pool = poolRef.current;
 
     if (pool.size === 0) return null;
 
-    // Remove tickets belonging to words no longer in the pool.
+    // Remove tickets for words no longer in the practice pool.
     bagRef.current = bagRef.current.filter((id) => pool.has(id));
 
     if (bagRef.current.length === 0) {
-      bagRef.current = createWeightedBag(pool);
+      bagRef.current = createWeightedBag(pool, settings.priorityMode);
     }
 
-    if (bagRef.current.length === 0) return null;
+    if (!bagRef.current.length) return null;
 
-    let index = bagRef.current.length - 1;
+    // Prefer not to repeat the current word immediately.
+    let index = 0;
 
-    // Prefer a different word when the pool contains multiple words.
     if (pool.size > 1 && excludeId != null) {
-      const candidates = [];
+      const alternate = bagRef.current.findIndex((id) => id !== excludeId);
 
-      for (let i = 0; i < bagRef.current.length; i++) {
-        if (bagRef.current[i] !== excludeId) {
-          candidates.push(i);
-        }
-      }
-
-      if (candidates.length > 0) {
-        index = candidates[Math.floor(Math.random() * candidates.length)];
+      if (alternate !== -1) {
+        index = alternate;
       }
     }
 
     const [id] = bagRef.current.splice(index, 1);
 
     return pool.has(id) ? id : drawNext(excludeId);
-  }, []);
+  }, [settings.priorityMode]);
 
   const next = useCallback(() => {
     const sequence = seqRef.current;
 
-    // Revisit the next word in history if we previously went backward.
+    // Move forward in existing history first.
     if (cursorRef.current < sequence.length - 1) {
       cursorRef.current += 1;
     } else {
       const currentId = sequence[cursorRef.current] ?? null;
-
       const id = drawNext(currentId);
 
       if (!id) return;
@@ -663,7 +767,7 @@ export default function Practice() {
     refresh();
   }, [refresh]);
 
-  // Remove completed words and their tickets.
+  // Remove word from active practice pool.
   const removeWord = useCallback(
     (id) => {
       const pool = poolRef.current;
@@ -672,7 +776,6 @@ export default function Practice() {
       if (!pool.has(id) && !sequence.includes(id)) return;
 
       pool.delete(id);
-
       bagRef.current = bagRef.current.filter((ticket) => ticket !== id);
 
       const oldCursor = cursorRef.current;
@@ -688,7 +791,6 @@ export default function Practice() {
 
       if (cursorRef.current >= nextSequence.length) {
         const lastId = nextSequence[nextSequence.length - 1] ?? null;
-
         const nextId = drawNext(lastId);
 
         if (nextId) {
@@ -704,20 +806,38 @@ export default function Practice() {
     [drawNext, refresh],
   );
 
-  const updateLocal = useCallback((id, patch) => {
+  
+// Update local word and rebuild the priority bag.
+const updateLocal = useCallback(
+  (id, patch) => {
     const word = poolRef.current.get(id);
 
     if (!word) return;
 
     const updated = { ...word, ...patch };
 
+    const shouldRemove =
+      (practiceMode === "unfinished" && updated.status === "done") ||
+      (practiceMode === "done" && updated.status !== "done");
+
+    if (shouldRemove) {
+      // Update first, then remove from pool and history properly.
+      poolRef.current.set(id, updated);
+      removeWord(id);
+      return;
+    }
+
     poolRef.current.set(id, updated);
 
-    // Rebuild the remaining tickets so changed progress affects
-    // future practice selections.
-    bagRef.current = createWeightedBag(poolRef.current);
-  }, []);
+    bagRef.current = createWeightedBag(
+      poolRef.current,
+      settings.priorityMode,
+    );
+  },
+  [practiceMode, settings.priorityMode, removeWord],
+);
 
+  // Load practice pool
   const loadPool = useCallback(async () => {
     const generation = ++genRef.current;
 
@@ -733,7 +853,14 @@ export default function Practice() {
     try {
       const map = new Map();
 
-      for (const status of SOURCES) {
+      // Completed mode loads only Done.
+      // Unfinished mode loads Not started and In progress.
+      const sources =
+        practiceMode === "done"
+          ? ["done"]
+          : ["in_progress", "not_started"];
+
+      for (const status of sources) {
         let page = 1;
 
         while (map.size < MAX_WORDS) {
@@ -760,7 +887,7 @@ export default function Practice() {
             break;
           }
 
-          page += 1;
+          page++;
         }
 
         if (map.size >= MAX_WORDS) break;
@@ -769,8 +896,7 @@ export default function Practice() {
       if (generation !== genRef.current) return;
 
       poolRef.current = map;
-
-      bagRef.current = createWeightedBag(map);
+      bagRef.current = createWeightedBag(map, settings.priorityMode);
 
       const first = drawNext(null);
 
@@ -787,7 +913,7 @@ export default function Practice() {
         refresh();
       }
     }
-  }, [language, drawNext, refresh]);
+  }, [language, practiceMode, settings.priorityMode, drawNext, refresh]);
 
   useEffect(() => {
     window.speechSynthesis?.cancel();
@@ -795,21 +921,28 @@ export default function Practice() {
     loadPool();
 
     return () => {
-      // Ignore responses from an earlier request.
       genRef.current += 1;
       window.speechSynthesis?.cancel();
     };
   }, [loadPool]);
 
-  // Persist the meaning mode.
+  // Settings persistence
+  const changeSetting = (key, value) => {
+    const updated = { ...settings, [key]: value };
+
+    setSettings(updated);
+
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(updated));
+    } catch {}
+  };
+
   const changeHideMeaningMode = (value) => {
     setHideMeaningMode(value);
 
     try {
       localStorage.setItem(HIDE_MEANING_KEY, String(value));
-    } catch {
-      // The practice page continues working without storage.
-    }
+    } catch {}
   };
 
   const changeLanguage = (value) => {
@@ -819,17 +952,25 @@ export default function Practice() {
 
     try {
       localStorage.setItem(LANG_KEY, value);
-    } catch {
-      // The practice page continues working without storage.
-    }
+    } catch {}
   };
 
-  // Keyboard navigation.
+  const changePracticeMode = (value) => {
+    if (value === practiceMode) return;
+
+    setPracticeMode(value);
+
+    try {
+      localStorage.setItem(MODE_KEY, value);
+    } catch {}
+
+    setMenuOpen(false);
+  };
+
+  // Keyboard navigation
   useEffect(() => {
     const onKey = (event) => {
-      if (event.target.closest?.("input, textarea, select, button")) {
-        return;
-      }
+      if (event.target.closest?.("input, textarea, select, button")) return;
 
       if (event.key === "ArrowRight") next();
       if (event.key === "ArrowLeft") previous();
@@ -837,12 +978,10 @@ export default function Practice() {
 
     window.addEventListener("keydown", onKey);
 
-    return () => {
-      window.removeEventListener("keydown", onKey);
-    };
+    return () => window.removeEventListener("keydown", onKey);
   }, [next, previous]);
 
-  // Swipe left = next; swipe right = previous.
+  // Swipe
   const onTouchStart = (event) => {
     if (event.target.closest?.("input, textarea, select, button")) {
       touchRef.current = null;
@@ -857,7 +996,6 @@ export default function Practice() {
 
   const onTouchEnd = (event) => {
     const start = touchRef.current;
-
     touchRef.current = null;
 
     if (!start) return;
@@ -872,7 +1010,6 @@ export default function Practice() {
   };
 
   const word = poolRef.current.get(seqRef.current[cursorRef.current]);
-
   const poolSize = poolRef.current.size;
 
   const showSkeleton = loading && poolSize === 0;
@@ -881,13 +1018,13 @@ export default function Practice() {
   return (
     <div className="fixed inset-x-0 top-0 bottom-16 flex flex-col bg-slate-50">
       {/* Header */}
-      <div className="shrink-0 border-b border-slate-200 bg-white px-4 pb-1 pt-1">
-        <div className="mx-auto max-w-md space-y-3">
-          {/* Language selection */}
+      <div className="relative shrink-0 border-b border-slate-200 bg-white px-4 pb-2 pt-2">
+        <div className="mx-auto max-w-md">
+          {/* Language tabs */}
           <div
             role="tablist"
             aria-label="Practice language"
-            className="grid grid-cols-3 rounded-2xl border border-slate-200 bg-slate-100 p-1"
+            className="grid grid-cols-3 rounded-2xl border border-slate-200 bg-slate-100 p-1 pr-12"
           >
             {LANGUAGES.map((item) => {
               const active = language === item.value;
@@ -915,8 +1052,202 @@ export default function Practice() {
             })}
           </div>
         </div>
+
+        {/* Three-dot button */}
+        <button
+          type="button"
+          onClick={() => setMenuOpen((value) => !value)}
+          aria-label="Practice settings"
+          aria-expanded={menuOpen}
+          className="absolute right-4 top-2 flex h-10 w-10 items-center justify-center rounded-xl border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 active:scale-95"
+        >
+          <MoreVertical size={20} />
+        </button>
+
+        {/* Dropdown settings */}
+        {menuOpen && (
+          <>
+            <button
+              type="button"
+              aria-label="Close settings"
+              onClick={() => setMenuOpen(false)}
+              className="fixed inset-0 z-40 cursor-default"
+            />
+
+            <div className="absolute right-4 top-14 z-50 w-[min(340px,calc(100vw-32px))] overflow-hidden rounded-2xl border border-slate-200 bg-white">
+              <div className="flex items-center justify-between border-b border-slate-200 px-4 py-3">
+                <div className="flex items-center gap-2">
+                  <Settings2 size={17} className="text-slate-500" />
+                  <p className="text-sm font-bold text-slate-800">
+                    Practice settings
+                  </p>
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setMenuOpen(false)}
+                  className="rounded-lg p-1.5 text-slate-400 hover:bg-slate-100"
+                >
+                  <X size={17} />
+                </button>
+              </div>
+
+              <div className="max-h-[65vh] overflow-y-auto px-4">
+                {/* Practice mode */}
+                <div className="border-b border-slate-100 py-3">
+                  <p className="mb-2 flex items-center gap-2 text-xs font-semibold uppercase tracking-wide text-slate-400">
+                    <ListChecks size={15} />
+                    Practice mode
+                  </p>
+
+                  <div className="grid grid-cols-2 gap-2">
+                    <button
+                      type="button"
+                      onClick={() => changePracticeMode("unfinished")}
+                      className={`rounded-xl border px-3 py-2 text-xs font-semibold ${
+                        practiceMode === "unfinished"
+                          ? "border-indigo-600 bg-indigo-600 text-white"
+                          : "border-slate-200 bg-slate-50 text-slate-600"
+                      }`}
+                    >
+                      Unfinished
+                    </button>
+
+                    <button
+                      type="button"
+                      onClick={() => changePracticeMode("done")}
+                      className={`flex items-center justify-center gap-1 rounded-xl border px-3 py-2 text-xs font-semibold ${
+                        practiceMode === "done"
+                          ? "border-emerald-600 bg-emerald-600 text-white"
+                          : "border-slate-200 bg-slate-50 text-slate-600"
+                      }`}
+                    >
+                      <Trophy size={14} />
+                      Completed
+                    </button>
+                  </div>
+
+                  <p className="mt-2 text-xs text-slate-400">
+                    {practiceMode === "done"
+                      ? "Practice words that you have already completed."
+                      : "Practice words that are not completed yet."}
+                  </p>
+                </div>
+
+                {/* Priority mode */}
+                <SettingItem
+                  icon={BarChart3}
+                  label="Progress priority"
+                  description="High progress words appear more often and first"
+                  checked={settings.priorityMode}
+                  onChange={(value) => changeSetting("priorityMode", value)}
+                />
+
+                <div className="border-b border-slate-100">
+                  <SettingItem
+                    icon={ImageIcon}
+                    label="Word image"
+                    description="Show vocabulary image"
+                    checked={settings.showImage}
+                    onChange={(value) => changeSetting("showImage", value)}
+                  />
+
+                  <SettingItem
+                    icon={Languages}
+                    label="Pronunciation"
+                    description="Show pronunciation guides"
+                    checked={settings.showPronunciation}
+                    onChange={(value) =>
+                      changeSetting("showPronunciation", value)
+                    }
+                  />
+
+                  <SettingItem
+                    icon={Brain}
+                    label="Meaning"
+                    description="Show meaning section"
+                    checked={settings.showMeaning}
+                    onChange={(value) => changeSetting("showMeaning", value)}
+                  />
+
+                  <SettingItem
+                    icon={BarChart3}
+                    label="Progress control"
+                    description="Show learning progress slider"
+                    checked={settings.showProgress}
+                    onChange={(value) => changeSetting("showProgress", value)}
+                  />
+
+                  <SettingItem
+                    icon={ListChecks}
+                    label="Status controls"
+                    description="Show Not started / In progress / Done"
+                    checked={settings.showStatus}
+                    onChange={(value) => changeSetting("showStatus", value)}
+                  />
+
+                  <SettingItem
+                    icon={Brain}
+                    label="Answer test"
+                    description="Practice by typing the meaning"
+                    checked={settings.showAnswerTest}
+                    onChange={(value) => changeSetting("showAnswerTest", value)}
+                  />
+                </div>
+
+                {/* Hide meaning toggle */}
+                <div className="flex items-center justify-between gap-3 py-3">
+                  <div className="flex min-w-0 items-center gap-3">
+                    <div className="flex h-9 w-9 items-center justify-center rounded-xl border border-slate-200 bg-slate-50 text-slate-600">
+                      <EyeOff size={17} />
+                    </div>
+
+                    <div>
+                      <p className="text-sm font-medium text-slate-800">
+                        Hide meaning by default
+                      </p>
+                      <p className="text-xs text-slate-400">
+                        Recall the meaning before revealing it
+                      </p>
+                    </div>
+                  </div>
+
+                  <Toggle
+                    checked={hideMeaningMode}
+                    onChange={changeHideMeaningMode}
+                    label="Hide meaning by default"
+                  />
+                </div>
+
+                {/* Reset settings */}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setSettings(DEFAULT_SETTINGS);
+                    setHideMeaningMode(false);
+
+                    try {
+                      localStorage.setItem(
+                        SETTINGS_KEY,
+                        JSON.stringify(DEFAULT_SETTINGS),
+                      );
+                      localStorage.setItem(HIDE_MEANING_KEY, "false");
+                    } catch {}
+
+                    setMenuOpen(false);
+                  }}
+                  className="mb-3 flex w-full items-center justify-center gap-2 rounded-xl border border-slate-200 bg-slate-50 py-2.5 text-sm font-semibold text-slate-600 hover:bg-slate-100"
+                >
+                  <RotateCcw size={15} />
+                  Reset settings
+                </button>
+              </div>
+            </div>
+          </>
+        )}
       </div>
 
+      {/* Error */}
       {error && (
         <div className="mx-4 mt-3 rounded-xl border border-red-200 bg-red-50 px-3 py-2 text-sm text-red-600">
           {error}
@@ -940,22 +1271,44 @@ export default function Practice() {
 
         {empty && !error && (
           <div className="flex h-full flex-col items-center justify-center gap-3 p-6 text-center">
-            <div className="rounded-2xl border border-emerald-200 bg-emerald-50 p-4 text-3xl">
-              🎉
+            <div
+              className={`rounded-2xl border p-4 text-3xl ${
+                practiceMode === "done"
+                  ? "border-indigo-200 bg-indigo-50"
+                  : "border-emerald-200 bg-emerald-50"
+              }`}
+            >
+              {practiceMode === "done" ? "📚" : "🎉"}
             </div>
 
-            <p className="text-lg font-semibold text-slate-800">All done!</p>
-
-            <p className="max-w-xs text-sm text-slate-500">
-              There are no unfinished words left to practice.
+            <p className="text-lg font-semibold text-slate-800">
+              {practiceMode === "done"
+                ? "No completed words"
+                : "All done!"}
             </p>
 
-            <Link
-              to="/add"
-              className="rounded-xl border border-indigo-600 bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white"
-            >
-              Add new word
-            </Link>
+            <p className="max-w-xs text-sm text-slate-500">
+              {practiceMode === "done"
+                ? "You don't have any completed words to practice yet."
+                : "There are no unfinished words left to practice."}
+            </p>
+
+            {practiceMode === "done" ? (
+              <button
+                type="button"
+                onClick={() => changePracticeMode("unfinished")}
+                className="rounded-xl border border-indigo-600 bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white"
+              >
+                Practice unfinished words
+              </button>
+            ) : (
+              <Link
+                to="/add"
+                className="rounded-xl border border-indigo-600 bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white"
+              >
+                Add new word
+              </Link>
+            )}
           </div>
         )}
 
@@ -964,6 +1317,7 @@ export default function Practice() {
             key={word._id}
             word={word}
             hideMeaningMode={hideMeaningMode}
+            settings={settings}
             onDone={removeWord}
             onUpdate={updateLocal}
           />
@@ -982,18 +1336,23 @@ export default function Practice() {
             <ChevronLeft size={18} />
             Previous
           </button>
-          <div className="flex flex-col items-center">
+
+          <div className="flex flex-col items-center justify-center">
             <Toggle
               checked={hideMeaningMode}
               onChange={changeHideMeaningMode}
               label="Hide meanings by default"
             />
-            <div className=" text-xs text-slate-500">
+
+            <div className="text-xs text-slate-500">
               {showSkeleton ? (
                 <Bone className="h-4 w-24" />
               ) : (
                 <p>
-                  <b className="text-slate-700">{poolSize}</b>{" "}
+                  <b className="text-slate-700">{poolSize}</b>
+                  <span className="ml-1">
+                    {practiceMode === "done" ? "completed" : "words"}
+                  </span>
                 </p>
               )}
             </div>
