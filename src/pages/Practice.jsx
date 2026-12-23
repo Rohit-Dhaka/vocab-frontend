@@ -33,11 +33,22 @@ const LANG_KEY = "practice-language";
 const HIDE_MEANING_KEY = "practice-hide-meaning";
 const SETTINGS_KEY = "practice-settings";
 const MODE_KEY = "practice-mode";
+const LEVEL_KEY = "practice-level";
 
 const LANGUAGES = [
   { value: "", label: "All" },
   { value: "english", label: "English" },
   { value: "german", label: "German" },
+];
+
+const LEVELS = [
+  { value: "", label: "All levels" },
+  { value: "A1", label: "A1" },
+  { value: "A2", label: "A2" },
+  { value: "B1", label: "B1" },
+  { value: "B2", label: "B2" },
+  { value: "C1", label: "C1" },
+  { value: "C2", label: "C2" },
 ];
 
 const LANG_CODE = {
@@ -658,6 +669,15 @@ export default function Practice() {
     }
   });
 
+  const [levelFilter, setLevelFilter] = useState(() => {
+    try {
+      const saved = localStorage.getItem(LEVEL_KEY) || "";
+      return LEVELS.some((item) => item.value === saved) ? saved : "";
+    } catch {
+      return "";
+    }
+  });
+
   const [hideMeaningMode, setHideMeaningMode] = useState(() => {
     try {
       return localStorage.getItem(HIDE_MEANING_KEY) === "true";
@@ -867,6 +887,7 @@ const updateLocal = useCallback(
           const data = await getWords({
             status,
             language,
+            level: levelFilter || undefined,
             page,
             limit: 100,
           });
@@ -876,7 +897,11 @@ const updateLocal = useCallback(
           const vocabularies = data.vocabularies || [];
 
           vocabularies.forEach((word) => {
-            if (map.size < MAX_WORDS) {
+            const matchesLevel =
+              !levelFilter ||
+              String(word.level || "").toUpperCase() === levelFilter;
+
+            if (matchesLevel && map.size < MAX_WORDS) {
               map.set(word._id, word);
             }
           });
@@ -913,7 +938,7 @@ const updateLocal = useCallback(
         refresh();
       }
     }
-  }, [language, practiceMode, settings.priorityMode, drawNext, refresh]);
+  }, [language, levelFilter, practiceMode, settings.priorityMode, drawNext, refresh]);
 
   useEffect(() => {
     window.speechSynthesis?.cancel();
@@ -952,6 +977,16 @@ const updateLocal = useCallback(
 
     try {
       localStorage.setItem(LANG_KEY, value);
+    } catch {}
+  };
+
+  const changeLevelFilter = (value) => {
+    if (value === levelFilter) return;
+
+    setLevelFilter(value);
+
+    try {
+      localStorage.setItem(LEVEL_KEY, value);
     } catch {}
   };
 
@@ -1050,6 +1085,29 @@ const updateLocal = useCallback(
                 </button>
               );
             })}
+          </div>
+
+          {/* CEFR level filter */}
+          <div className="mt-2 flex items-center gap-2">
+            <label
+              htmlFor="practice-level-filter"
+              className="shrink-0 text-xs font-semibold text-slate-500"
+            >
+              Level
+            </label>
+            <select
+              id="practice-level-filter"
+              value={levelFilter}
+              onChange={(event) => changeLevelFilter(event.target.value)}
+              className="min-w-0 flex-1 rounded-xl border border-slate-200 bg-white px-3 py-2 text-sm font-medium text-slate-700 outline-none"
+              aria-label="Filter vocabulary by CEFR level"
+            >
+              {LEVELS.map((item) => (
+                <option key={item.value || "all"} value={item.value}>
+                  {item.label}
+                </option>
+              ))}
+            </select>
           </div>
         </div>
 
